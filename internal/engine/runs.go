@@ -90,6 +90,19 @@ type entry struct {
 	ArgsDigest string `json:"args_digest,omitempty"`
 	Payload    string `json:"payload,omitempty"`
 	Response   string `json:"response,omitempty"`
+	// Approval-related fields
+	ApprovalKey      string `json:"approval_key,omitempty"`
+	ApprovalID       string `json:"approval_id,omitempty"`
+	ApprovalState    string `json:"approval_state,omitempty"`
+	ApprovalNewState string `json:"approval_new_state,omitempty"`
+	// Fields stored with policy.decision for ask decisions (needed for approval_request)
+	Tool        string   `json:"tool,omitempty"`
+	Attempt     string   `json:"attempt,omitempty"`
+	ArgsSource  string   `json:"args_source,omitempty"`
+	PolicyHash  string   `json:"policy_hash,omitempty"`
+	RuleIDs     []string `json:"rule_ids,omitempty"`
+	// Approval expiration
+	ExpiresAt string `json:"expires_at,omitempty"`
 }
 
 type runState struct {
@@ -99,11 +112,18 @@ type runState struct {
 	head                          string
 	closed                        bool
 	calls                         map[string]*callState
+	approvals                     map[string]*approvalState
 }
 
 type callState struct {
 	decisionID, decision, argsDigest string
 	done                             bool
+	// Fields stored for ask decisions to support approval_request
+	tool       string
+	attempt    json.Number
+	argsSource string
+	policyHash string
+	ruleIDs    []string
 }
 
 type reqInfo struct{ payload, response string }
@@ -247,7 +267,7 @@ func (e *Engine) apply(en entry) {
 	rk := en.Tenant + "\x00" + en.RunID
 	r := e.runs[rk]
 	if r == nil {
-		r = &runState{tenant: en.Tenant, runID: en.RunID, calls: map[string]*callState{}}
+		r = &runState{tenant: en.Tenant, runID: en.RunID, calls: map[string]*callState{}, approvals: map[string]*approvalState{}}
 		e.runs[rk] = r
 	}
 	r.runSeq, r.head = en.RunSeq+1, en.Hash
@@ -263,6 +283,42 @@ func (e *Engine) apply(en entry) {
 	case "policy.decision":
 		if c := r.calls[en.ToolCallID]; c != nil {
 			c.decisionID, c.decision = en.DecisionID, en.Decision
+			// Store ask-specific fields for approval_request
+			if en.Decision == "ask" {
+				c.tool = en.Tool
+				c.attempt = json.Number(en.Attempt)
+				c.argsSource = en.ArgsSource
+				c.policyHash = en.PolicyHash
+				c.ruleIDs = en.RuleIDs
+			}
+		}
+	case "approval.request":
+		if en.ApprovalKey != "" {
+			r.approvals[en.ApprovalKey] = &approvalState{
+				ApprovalID:    en.ApprovalID,
+				ToolCallID:    en.ToolCallID,
+				Attempt:       json.Number(en.Attempt),
+				Tool:          en.Tool,
+				ArgsDigest:    en.ArgsDigest,
+				ArgsSource:    en.ArgsSource,
+				RuleIDs:       en.RuleIDs,
+				PolicyHash:    en.PolicyHash,
+				Requester:     en.Subject,
+				State:         "requested",
+				ExpiresAt:     en.ExpiresAt,
+			}
+		}
+	case "approval.decision":
+		if en.ApprovalKey != "" {
+			if a := r.approvals[en.ApprovalKey]; a != nil {
+				a.State = en.ApprovalNewState
+			}
+		}
+	case "approval.consumed":
+		if en.ApprovalKey != "" {
+			if a := r.approvals[en.ApprovalKey]; a != nil {
+				a.State = "consumed"
+			}
 		}
 	case "tool.result":
 		if c := r.calls[en.ToolCallID]; c != nil {
@@ -284,6 +340,16 @@ type spec struct {
 	decision, subject, agent string
 	reqKey, payload          string
 	resp                     func(runSeq int) map[string]any
+	// Approval-related fields
+	approvalKey      string
+	approvalState    *approvalState
+	approvalNewState string
+	// Fields for ask decisions
+	tool       string
+	argsSource string
+	policyHash string
+	ruleIDs    []string
+	attempt    string // stored as string for entry serialization
 }
 
 // commit signs one record and writes it with a single Put. State changes only
@@ -326,7 +392,23 @@ func (e *Engine) commit(ctx context.Context, tx logical.Transaction, sp spec) ([
 	}
 	en := entry{Seq: e.nextSeq, Hash: rec["hash"].(string), Record: string(line), Tenant: r.tenant, RunID: r.runID,
 		RunSeq: r.runSeq, Type: sp.typ, Subject: sp.subject, Agent: sp.agent, ToolCallID: sp.toolCallID,
-		DecisionID: sp.decisionID, Decision: sp.decision, ReqKey: sp.reqKey, ArgsDigest: sp.argsDigest, Payload: sp.payload, Response: string(resp)}
+		DecisionID: sp.decisionID, Decision: sp.decision, ReqKey: sp.reqKey, ArgsDigest: sp.argsDigest, Payload: sp.payload, Response: string(resp),
+		// Approval fields
+		ApprovalKey: sp.approvalKey, ApprovalNewState: sp.approvalNewState,
+		// Ask-specific fields for policy.decision
+		Tool: sp.tool, ArgsSource: sp.argsSource, PolicyHash: sp.policyHash, RuleIDs: sp.ruleIDs, Attempt: sp.attempt}
+	// Copy approval state fields if present
+	if sp.approvalState != nil {
+		en.ApprovalID = sp.approvalState.ApprovalID
+		en.ApprovalState = sp.approvalState.State
+		en.Tool = sp.approvalState.Tool
+		en.Attempt = string(sp.approvalState.Attempt)
+		en.ArgsDigest = sp.approvalState.ArgsDigest
+		en.ArgsSource = sp.approvalState.ArgsSource
+		en.PolicyHash = sp.approvalState.PolicyHash
+		en.RuleIDs = sp.approvalState.RuleIDs
+		en.ExpiresAt = sp.approvalState.ExpiresAt
+	}
 	b, err := json.Marshal(en)
 	if err != nil {
 		return nil, err
@@ -346,7 +428,7 @@ func (e *Engine) Serve(ctx context.Context, s logical.Storage, id *Identity, fra
 	}
 	method, _ := obj["method"].(string)
 	switch method {
-	case "register_run", "decide", "complete", "close_run", "approval_consume":
+	case "register_run", "decide", "complete", "close_run", "approval_consume", "approval_request", "approval_decide":
 	default:
 		return http.StatusOK, stateless(obj)
 	}
@@ -411,6 +493,10 @@ func (e *Engine) Serve(ctx context.Context, s logical.Storage, id *Identity, fra
 		sps, rerr = e.closeRun(obj, id)
 	case "approval_consume":
 		sps = []spec{*consumeRec}
+	case "approval_request":
+		sps, rerr = e.approvalRequest(obj, id)
+	case "approval_decide":
+		sps, rerr = e.approvalDecide(obj, id)
 	}
 	if rerr != nil {
 		return http.StatusOK, rerr.frame()
@@ -562,8 +648,8 @@ func (e *Engine) decide(obj map[string]any, id *Identity, pol Policy, policyHash
 	if badArgs {
 		decision, rules = "deny", []string{"TK-ARGS-INVALID"}
 	}
-	if decision != "allow" {
-		decision = "deny" // fail closed: ask and anything unknown are not an allow
+	if decision != "allow" && decision != "ask" {
+		decision = "deny" // fail closed: anything unknown is not an allow
 		if len(rules) == 0 {
 			rules = []string{"TK-ENGINE-NOPOLICY"}
 		}
@@ -582,6 +668,8 @@ func (e *Engine) decide(obj map[string]any, id *Identity, pol Policy, policyHash
 		run: r, typ: "policy.decision", source: "sdk", toolCallID: callID, decisionID: did, decision: decision, argsDigest: digest,
 		data:  map[string]any{"tool_use_id": callID, "decision": decision, "rule_ids": ruleIDs, "tool": tool, "decision_id": did, "policy_hash": policyHash},
 		extra: extra,
+		// Store ask-specific fields for entry serialization
+		tool: tool, argsSource: src, policyHash: policyHash, ruleIDs: rules, attempt: string(attempt),
 		resp: func(runSeq int) map[string]any {
 			return map[string]any{"decision": decision, "decision_id": did, "rule_ids": ruleIDs, "run_seq": num(runSeq)}
 		},
