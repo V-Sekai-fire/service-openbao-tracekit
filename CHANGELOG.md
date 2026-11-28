@@ -368,3 +368,20 @@ The frontier-learning record: what was tried, whether the level's pass rate rose
     L1-L5 engine: frames, runs, atomicity     58/58  1.000
     L2-L3 e2e: identity and scope (real Bao)  12/12  1.000
     L5 export: .tkb (strict zip)               9/9   1.000
+
+## Iteration 28: one-step fetch and verify, and a second writer corrupting the log
+- Added `cmd/tkbao-fetch`: pulls a closed run's `.tkb` through Bao with `BAO_TOKEN`, checks the sha256 Bao sent, verifies it offline with the upstream independent Go verifier (no Python), and saves it only if it verified. Exit status is the verifier's. `-trust` pins a trust.json; without it the trust config comes from Bao, so the log key is trusted from Bao. Plain http is accepted only on loopback.
+- Measured through real Bao (`TestOperatorExportOverBao`): the operator fetch verifies and saves exactly the exported bytes; a pinned trust config naming another log key fails and saves nothing; the agent token cannot fetch.
+- Added `TestConcurrentAgentsKeepTheChains`: 8 agents x (register, 6 decides, close) in parallel on one engine. Seq contiguous, every prev_hash and run_prev_hash intact, all 8 runs reach `run.final`. `TestCheckLogCatchesBrokenChains` shows the chain check fails on a duplicated and a reordered log.
+- Defect, measured before the fix (`TestTwoEnginesOnOneStorageDoNotCorruptTheLog`, two engine instances on one storage): in 4 of 5 runs the chain broke (`prev_hash` not the previous record's hash) or an acknowledged `register_run` left no record. Cause: each engine caches the head, and `commit` wrote `records/<seq>` with a plain Put, so a stale engine overwrote another writer's record.
+- Fix: `commit` reads `records/<seq>` inside the transaction and refuses if it exists. The request fails closed (`unavailable`) and the state reloads. Result: 30 of 30 runs clean under -race; some requests are refused, none lose a record.
+- Not covered: two first starts on empty storage (two logs could be created), and real FDB commit conflicts (dev storage is in memory). The existence check relies on the storage's transaction isolation.
+- Result: frontier exit 0 with the Tracekit environment set:
+    L0 format: JCS                             1/1   1.000
+    L0 format: records                        13/13  1.000
+    L0 format: tree                            5/5   1.000
+    L0 format: checkpoints                    16/16  1.000
+    L1 transport: proxy                       11/11  1.000
+    L1-L5 engine: frames, runs, atomicity     61/61  1.000
+    L2-L3 e2e: identity and scope (real Bao)  12/12  1.000
+    L5 export: .tkb (strict zip)               9/9   1.000

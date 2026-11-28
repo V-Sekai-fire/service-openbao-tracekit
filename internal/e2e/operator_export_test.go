@@ -3,11 +3,13 @@ package e2e
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"github.com/V-Sekai-fire/service-openbao-tracekit/internal/bundle"
+	"github.com/V-Sekai-fire/service-openbao-tracekit/internal/checkpoint"
 	"io"
 	"net/http"
 	"os"
@@ -186,5 +188,53 @@ path "tracekit/runs/+/+/export" { capabilities = ["read"] }`}); st >= 300 {
 	out, rc := verify("tampered.tkb", bad)
 	if rc == 0 || !strings.Contains(out, "[FAIL] signatures") || !strings.Contains(out, "hash does not match the event") {
 		t.Fatalf("tampered copy not rejected (rc %d):\n%s", rc, out)
+	}
+
+	// The same fetch as one command: verifies, and saves only a bundle that verified.
+	cli := filepath.Join(dir, "tkbao-fetch")
+	if b, err := exec.Command("go", "build", "-o", cli, "../../cmd/tkbao-fetch").CombinedOutput(); err != nil {
+		t.Fatalf("build tkbao-fetch: %v\n%s", err, b)
+	}
+	fetch := func(out string, extra ...string) (string, int) {
+		args := append([]string{"-bao", s.base, "-run", runID, "-out", out}, extra...)
+		cmd := exec.Command(cli, args...)
+		cmd.Env = []string{"BAO_TOKEN=" + op}
+		b, err := cmd.CombinedOutput()
+		rc := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			rc = ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(b), rc
+	}
+	saved := filepath.Join(dir, "saved.tkb")
+	if o, rc := fetch(saved); rc != 0 || !strings.Contains(o, "Integrity: VERIFIED.") {
+		t.Fatalf("tkbao-fetch (rc %d):\n%s", rc, o)
+	}
+	if b, err := os.ReadFile(saved); err != nil || !bytes.Equal(b, zipped) {
+		t.Fatalf("the saved bundle is not the exported bytes: %v", err)
+	}
+	// A pinned trust config naming another log key must fail, and nothing is saved.
+	wrong := filepath.Join(dir, "wrong-trust.json")
+	pub, _, _ := ed25519.GenerateKey(nil)
+	vk, err := checkpoint.VKey("another-log", checkpoint.TypeEd25519, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := json.Marshal(map[string]any{"logs": []string{vk}, "algs": []string{"ed25519"}, "witnesses_required": 0})
+	os.WriteFile(wrong, other, 0o600)
+	notSaved := filepath.Join(dir, "not-saved.tkb")
+	if o, rc := fetch(notSaved, "-trust", wrong); rc == 0 {
+		t.Fatalf("a wrong pinned trust config verified:\n%s", o)
+	}
+	if _, err := os.Stat(notSaved); err == nil {
+		t.Fatal("a bundle that failed verification was saved")
+	}
+	// An agent token cannot fetch.
+	cmd := exec.Command(cli, "-bao", s.base, "-run", runID, "-out", filepath.Join(dir, "x.tkb"))
+	cmd.Env = []string{"BAO_TOKEN=" + agent}
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the agent token fetched a bundle")
 	}
 }
