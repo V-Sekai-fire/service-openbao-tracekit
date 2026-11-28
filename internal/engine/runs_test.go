@@ -104,13 +104,22 @@ func TestDefaultPolicyDeniesEverything(t *testing.T) {
 }
 
 func TestPolicyNeverAllowsOnAskOrUnknown(t *testing.T) {
-	for _, answer := range []string{"ask", "", "ALLOW", "allow "} {
+	// "ask" is preserved for the approval flow; other non-allow answers become "deny"
+	for _, tc := range []struct {
+		answer string
+		expect string
+	}{
+		{"ask", "ask"},      // ask is preserved
+		{"", "deny"},        // empty becomes deny
+		{"ALLOW", "deny"},   // case-sensitive: not "allow"
+		{"allow ", "deny"},  // trailing space: not "allow"
+	} {
 		r := newRig(t)
-		a := answer
+		a := tc.answer
 		r.e.Policy = func(string) (string, []string) { return a, nil }
 		runID, tok := r.register(alice, "r1")
-		if m := r.call(alice, decideFrame(runID, tok, "d1", "c1")); m["decision"] != "deny" {
-			t.Errorf("policy answer %q gave %v", a, m["decision"])
+		if m := r.call(alice, decideFrame(runID, tok, "d1", "c1")); m["decision"] != tc.expect {
+			t.Errorf("policy answer %q gave %v, want %v", a, m["decision"], tc.expect)
 		}
 	}
 	r := newRig(t)
