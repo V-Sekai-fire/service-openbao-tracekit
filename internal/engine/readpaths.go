@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 
@@ -36,7 +39,7 @@ func (e *Engine) exportPath() *framework.Path {
 	}
 }
 
-// pathExport answers 200 with the zip, or 409 with an error frame when Export refuses (an open
+// pathExport answers 200 with the zip as base64 data, or 409 with an error frame when Export refuses (an open
 // run, an unknown run, or a storage error: all export errors are 409 for now).
 func (e *Engine) pathExport(ctx context.Context, req *logical.Request, d *framework.FieldData) (*logical.Response, error) {
 	files, err := e.Export(ctx, req.Storage, d.Get("tenant").(string), d.Get("run_id").(string))
@@ -47,7 +50,13 @@ func (e *Engine) pathExport(ctx context.Context, req *logical.Request, d *framew
 	if err != nil {
 		return rawReply(http.StatusInternalServerError, "application/json", errorFrame(CodeInvalidRequest, err.Error())), nil
 	}
-	return rawReply(http.StatusOK, "application/zip", zipped), nil
+	// Not raw: Bao carries a plugin's raw body as a UTF-8 string, which replaces the invalid bytes a zip
+	// holds (measured through real Bao). The bundle travels as base64 in the ordinary data envelope.
+	sum := sha256.Sum256(zipped)
+	return &logical.Response{Data: map[string]interface{}{
+		"tkb_base64": base64.StdEncoding.EncodeToString(zipped),
+		"sha256":     hex.EncodeToString(sum[:]),
+	}}, nil
 }
 
 // trustPath serves the public trust config a verifier pins: trust.

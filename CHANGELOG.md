@@ -351,3 +351,20 @@ The frontier-learning record: what was tried, whether the level's pass rate rose
     L1-L5 engine: frames, runs, atomicity     58/58  1.000
     L2-L3 e2e: identity and scope (real Bao)  11/11  1.000
     L5 export: .tkb (strict zip)               9/9   1.000
+
+## Iteration 27: operator export over real Bao, and a defect it found
+- Test: `TestOperatorExportOverBao` (internal/e2e). An operator token (policy: read on `tracekit/trust` and `tracekit/runs/+/+/export`) pulls a closed run's bundle and the trust config through a dev Bao, and upstream `tracekit verify --trust` is run on them. The agent token gets 403 on the same export path.
+- Defect, measured before the fix: the export was served as a raw `application/zip` body. Bao carries a plugin's raw body as a UTF-8 string, so invalid bytes became U+FFFD and upstream answered "this is not a v2 bundle". The in-process test `TestExportEndpointReturnsTheExportBytes` could not see it.
+- Fix: the export reply is ordinary data, `{"tkb_base64", "sha256"}`, with the bundle bytes unchanged inside. An open or unknown run is still 409 with an error frame. `trust` stays raw JSON, which is valid UTF-8.
+- Measured, clean: the operator's bundle verifies with `Integrity: VERIFIED.`.
+- Measured, tamper: one `run_id` value in a run file was changed with its manifest hash recomputed (written through the strict zip writer). Upstream fails `[FAIL] signatures` with `hash does not match the event`.
+- Not done: a CLI that fetches and verifies in one step, open runs, run-sets, anchors, witnesses.
+- Result: frontier exit 0 with the Tracekit environment set:
+    L0 format: JCS                             1/1   1.000
+    L0 format: records                        13/13  1.000
+    L0 format: tree                            5/5   1.000
+    L0 format: checkpoints                    16/16  1.000
+    L1 transport: proxy                       11/11  1.000
+    L1-L5 engine: frames, runs, atomicity     58/58  1.000
+    L2-L3 e2e: identity and scope (real Bao)  12/12  1.000
+    L5 export: .tkb (strict zip)               9/9   1.000
