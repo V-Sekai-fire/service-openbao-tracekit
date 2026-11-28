@@ -3,6 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -36,11 +39,8 @@ func TestExportEndpointReturnsTheExportBytes(t *testing.T) {
 		t.Fatalf("close_run refused: %v", m)
 	}
 	resp := readPath(t, r, "runs/default/"+runID+"/export")
-	if resp.Data[logical.HTTPStatusCode] != http.StatusOK {
-		t.Fatalf("status %v", resp.Data[logical.HTTPStatusCode])
-	}
-	if resp.Data[logical.HTTPContentType] != "application/zip" {
-		t.Fatalf("content type %v", resp.Data[logical.HTTPContentType])
+	if _, raw := resp.Data[logical.HTTPRawBody]; raw {
+		t.Fatal("a zip must not travel as a raw body: Bao would re-encode its bytes")
 	}
 	files, err := r.e.Export(context.Background(), r.s, "default", runID)
 	if err != nil {
@@ -50,8 +50,15 @@ func TestExportEndpointReturnsTheExportBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal([]byte(resp.Data[logical.HTTPRawBody].(string)), want) {
+	got, err := base64.StdEncoding.DecodeString(resp.Data["tkb_base64"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
 		t.Fatal("the endpoint's bytes differ from bundle.Write(Export)")
+	}
+	if sum := sha256.Sum256(want); resp.Data["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("sha256 %v does not match the bundle", resp.Data["sha256"])
 	}
 }
 

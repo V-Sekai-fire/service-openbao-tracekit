@@ -413,7 +413,16 @@ func (e *Engine) commit(ctx context.Context, tx logical.Transaction, sp spec) ([
 	if err != nil {
 		return nil, err
 	}
-	if err := tx.Put(ctx, &logical.StorageEntry{Key: fmt.Sprintf("records/%020d", en.Seq), Value: b}); err != nil {
+	key := fmt.Sprintf("records/%020d", en.Seq)
+	// Append only: a record already at this seq means another writer moved the log on while this
+	// engine held a stale head. Refuse, so the request fails closed and the state reloads, instead of
+	// overwriting an acknowledged record and breaking the chain.
+	if cur, err := tx.Get(ctx, key); err != nil {
+		return nil, err
+	} else if cur != nil {
+		return nil, fmt.Errorf("record %d already exists: the log has another writer", en.Seq)
+	}
+	if err := tx.Put(ctx, &logical.StorageEntry{Key: key, Value: b}); err != nil {
 		return nil, err
 	}
 	e.apply(en)

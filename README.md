@@ -16,9 +16,12 @@ Done and measured (`go run ./cmd/frontier`, no arguments):
 - `policy_hash` on every decision, and `attempt` binding.
 - `.tkb` export for a closed run, accepted by upstream `tracekit verify --trust`, with a tamper test that fails at the edited record.
 - One storage transaction per request, with a measured worst-case state layout.
+- An operator token pulls a closed run's `.tkb` over real Bao (agent token gets 403) and upstream verify accepts it.
+- `tkbao-fetch`: fetch, verify offline, save only if verified.
+- Parallel agents on one engine keep both chains; a second writer on the same storage is refused, not allowed to overwrite.
 - A fake Hermes agent through the proxy against a dev Bao.
 
-Not done: policy writes in the signed log, `approval_request`, `approval_decide` and `ask`, `approval_wait`, export over HTTP and an operator export tool, a separate operator policy, event-schema validation of every record, concurrent-agent tests, a production login method (userpass is test-only), and the cutover from the live signer. See `CHANGELOG.md` and `docs/shim.md`.
+Not done: policy writes in the signed log, `approval_request`, `approval_decide` and `ask`, `approval_wait`, event-schema validation of every record, two first-starts on empty storage and real FDB conflicts, a production login method (userpass is test-only), and the cutover from the live signer. See `CHANGELOG.md` and `docs/shim.md`.
 
 ## Rules
 
