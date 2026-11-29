@@ -1,6 +1,8 @@
 github.com/Cygnux-Labs/Tracekit/contrib/independent-go-verifier v0.0.0-20261111115542-ca403f5d017f h1:SjEgKitDYJ/KnmVrA29f13rcz4Vb3v0hpTcNv903f4M=
 github.com/Cygnux-Labs/Tracekit/contrib/independent-go-verifier v0.0.0-20261111115542-ca403f5d017f/go.mod h1:uZMOOEh1tDh5o+wvNuG4n/VWROGv7Wmzkx6z3IlAom0=
 github.com/DataDog/datadog-go v3.2.0+incompatible/go.mod h1:LButxg5PwREeZtORoXG3tL4fMGNddJ+vMq1mwgfaqoQ=
+github.com/V-Sekai-fire/flightcheck v0.0.0-20261129210956-e870ef732d06 h1:5dMfdPsOjD1+fAflHIU7TRvO6lDPyBfINdMPLkxuAIQ=
+github.com/V-Sekai-fire/flightcheck v0.0.0-20261129210956-e870ef732d06/go.mod h1:SQOzD6ufWh/NQ2nqMPmdSUw7vWRxgEH1wwZ1Rsvu2u4=
 github.com/alecthomas/template v0.0.0-20160405071501-a0175ee3bccc/go.mod h1:LOuyumcjzFXgccqObfd/Ljyb9UuFJ6TxHnclSeseNhc=
 github.com/alecthomas/template v0.0.0-20190718012654-fb15b899a751/go.mod h1:LOuyumcjzFXgccqObfd/Ljyb9UuFJ6TxHnclSeseNhc=
 github.com/alecthomas/units v0.0.0-20151022065526-2efee857e7cf/go.mod h1:ybxpYRFXyAe+OPACYpWeL0wqObRcbAqCMya13uyzqw0=
