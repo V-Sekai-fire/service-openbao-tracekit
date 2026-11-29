@@ -1,9 +1,11 @@
 // Command preflight checks that OpenBao is reachable and the github secrets
-// engine is mounted before the tracekit service starts.
+// engine is mounted before the tracekit service starts. It is a thin set of
+// OpenBao-specific checks wired into the generic preflight runner in
+// github.com/V-Sekai-fire/flightcheck.
 //
 // Usage:
 //
-//	preflight [--timeout=30s]
+//	preflight [--timeout=30s] [--org=V-Sekai-fire] [--skip-mint]
 //
 // Environment:
 //
@@ -14,7 +16,7 @@
 //	BAO_CACERT         CA certificate
 //	BAO_TOKEN          Auth token (optional; uses cert auth if not set)
 //
-// Exit codes:
+// Exit codes (from flightcheck):
 //
 //	0  All checks passed
 //	1  OpenBao unreachable or sealed
@@ -24,8 +26,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -34,19 +34,10 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/V-Sekai-fire/flightcheck"
+	"github.com/V-Sekai-fire/service-openbao-tracekit/internal/baoclient"
 )
-
-type healthResponse struct {
-	Initialized bool   `json:"initialized"`
-	Sealed      bool   `json:"sealed"`
-	Version     string `json:"version"`
-}
-
-type mountsResponse struct {
-	Data map[string]struct {
-		Type string `json:"type"`
-	} `json:"data"`
-}
 
 type tokenResponse struct {
 	Data struct {
@@ -69,138 +60,78 @@ func main() {
 	}
 	addr = strings.TrimSuffix(addr, "/")
 
-	client, err := makeClient()
+	client, err := baoclient.New()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "preflight: failed to create HTTP client: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Check 1: OpenBao health
-	fmt.Print("Checking OpenBao health... ")
-	health, err := checkHealth(ctx, client, addr)
-	if err != nil {
-		fmt.Printf("FAIL\n  %v\n", err)
-		os.Exit(1)
-	}
-	if health.Sealed {
-		fmt.Printf("FAIL\n  OpenBao is sealed\n")
-		os.Exit(1)
-	}
-	if !health.Initialized {
-		fmt.Printf("FAIL\n  OpenBao is not initialized\n")
-		os.Exit(1)
-	}
-	fmt.Printf("OK (version %s)\n", health.Version)
+	// token is filled by the health/auth check and read by the later checks.
+	var token string
 
-	// Get token for authenticated calls
-	token := os.Getenv("BAO_TOKEN")
-	if token == "" {
-		fmt.Print("Authenticating with certificate... ")
-		token, err = certLogin(ctx, client, addr)
-		if err != nil {
-			fmt.Printf("FAIL\n  %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("OK")
-	}
+	checks := []flightcheck.Check{{
+		Name: "OpenBao health",
+		Run: func(ctx context.Context) flightcheck.Result {
+			health, err := baoclient.CheckHealth(ctx, client, addr)
+			if err != nil {
+				return flightcheck.Down("%v", err)
+			}
+			if health.Sealed {
+				return flightcheck.Down("OpenBao is sealed")
+			}
+			if !health.Initialized {
+				return flightcheck.Down("OpenBao is not initialized")
+			}
+			token = os.Getenv("BAO_TOKEN")
+			if token == "" {
+				if token, err = certLogin(ctx, client, addr); err != nil {
+					return flightcheck.Down("certificate login: %v", err)
+				}
+			}
+			return flightcheck.Pass("version " + health.Version)
+		},
+	}, {
+		Name: "github secrets engine",
+		Run: func(ctx context.Context) flightcheck.Result {
+			mounted, err := checkGitHubEngine(ctx, client, addr, token)
+			if err != nil {
+				return flightcheck.Missing("%v", err)
+			}
+			if !mounted {
+				return flightcheck.Missing("github secrets engine not mounted\n" +
+					"  To mount it:\n" +
+					"    bao secrets enable -path=github github\n" +
+					"    bao write github/config app_id=<APP_ID> private_key=@<PEM_FILE>")
+			}
+			return flightcheck.Pass("")
+		},
+	}}
 
-	// Check 2: GitHub secrets engine mounted
-	fmt.Print("Checking github secrets engine... ")
-	mounted, err := checkGitHubEngine(ctx, client, addr, token)
-	if err != nil {
-		fmt.Printf("FAIL\n  %v\n", err)
-		os.Exit(2)
-	}
-	if !mounted {
-		fmt.Printf("FAIL\n  github secrets engine not mounted\n")
-		fmt.Println("\n  To mount it:")
-		fmt.Println("    bao secrets enable -path=github github")
-		fmt.Println("    bao write github/config app_id=<APP_ID> private_key=@<PEM_FILE>")
-		os.Exit(2)
-	}
-	fmt.Println("OK")
-
-	// Check 3: Token mint works (optional)
 	if !*skipMint {
-		fmt.Printf("Testing token mint for %s... ", *org)
-		mintedToken, err := testMint(ctx, client, addr, token, *org)
-		if err != nil {
-			fmt.Printf("FAIL\n  %v\n", err)
-			os.Exit(3)
-		}
-		// Don't print the actual token, just confirm it looks valid
-		if len(mintedToken) < 40 || !strings.HasPrefix(mintedToken, "ghs_") {
-			fmt.Printf("FAIL\n  token doesn't look like a GitHub installation token\n")
-			os.Exit(3)
-		}
-		fmt.Printf("OK (got %d-char ghs_ token)\n", len(mintedToken))
+		checks = append(checks, flightcheck.Check{
+			Name: "token mint for " + *org,
+			Run: func(ctx context.Context) flightcheck.Result {
+				tok, err := testMint(ctx, client, addr, token, *org)
+				if err != nil {
+					return flightcheck.Failed("%v", err)
+				}
+				// Don't print the actual token, just confirm it looks valid.
+				if !looksLikeInstallationToken(tok) {
+					return flightcheck.Failed("token doesn't look like a GitHub installation token")
+				}
+				return flightcheck.Pass(fmt.Sprintf("got %d-char ghs_ token", len(tok)))
+			},
+		})
 	}
 
-	fmt.Println("\nAll preflight checks passed.")
+	os.Exit(flightcheck.Run(ctx, os.Stdout, "preflight", checks...))
 }
 
-func makeClient() (*http.Client, error) {
-	tlsConfig := &tls.Config{}
-
-	if os.Getenv("BAO_SKIP_VERIFY") == "1" || os.Getenv("BAO_SKIP_VERIFY") == "true" {
-		tlsConfig.InsecureSkipVerify = true
-	}
-
-	if caFile := os.Getenv("BAO_CACERT"); caFile != "" {
-		caCert, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("reading CA cert: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(caCert) {
-			return nil, fmt.Errorf("failed to parse CA cert")
-		}
-		tlsConfig.RootCAs = pool
-	}
-
-	certFile := os.Getenv("BAO_CLIENT_CERT")
-	keyFile := os.Getenv("BAO_CLIENT_KEY")
-	if certFile != "" && keyFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
-		if err != nil {
-			return nil, fmt.Errorf("loading client cert: %w", err)
-		}
-		tlsConfig.Certificates = []tls.Certificate{cert}
-	}
-
-	if name := os.Getenv("BAO_TLS_SERVER_NAME"); name != "" {
-		tlsConfig.ServerName = name
-	}
-
-	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: tlsConfig},
-		Timeout:   30 * time.Second,
-	}, nil
-}
-
-func checkHealth(ctx context.Context, client *http.Client, addr string) (*healthResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", addr+"/v1/sys/health", nil)
-	if err != nil {
-		return nil, err
-	}
-	// sys/health returns 200 for healthy, 429/472/473/501/503 for various states
-	// We accept any response and parse the JSON
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("connecting to %s: %w", addr, err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-
-	var health healthResponse
-	if err := json.Unmarshal(body, &health); err != nil {
-		return nil, fmt.Errorf("parsing health response: %w", err)
-	}
-	return &health, nil
+// looksLikeInstallationToken reports whether s has the shape of a GitHub App
+// installation token (a "ghs_" prefix and a plausible length). It never logs the
+// token itself. Callers treat a false result as a failed mint.
+func looksLikeInstallationToken(s string) bool {
+	return len(s) >= 40 && strings.HasPrefix(s, "ghs_")
 }
 
 func certLogin(ctx context.Context, client *http.Client, addr string) (string, error) {
