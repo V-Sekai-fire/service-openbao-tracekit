@@ -4,6 +4,8 @@ go 1.27.3
 
 require (
 	github.com/Cygnux-Labs/Tracekit/contrib/independent-go-verifier v0.0.0-20261111115542-ca403f5d017f
+	github.com/V-Sekai-fire/flightcheck v0.0.0-20261129210956-e870ef732d06
+	github.com/hashicorp/go-hclog v1.6.3
 	github.com/openbao/openbao/api/v2 v2.7.1
 	github.com/openbao/openbao/sdk/v2 v2.7.1
 )
@@ -20,7 +22,6 @@ require (
 	github.com/golang/snappy v0.0.4 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
-	github.com/hashicorp/go-hclog v1.6.3 // indirect
 	github.com/hashicorp/go-immutable-radix v1.3.1 // indirect
 	github.com/hashicorp/go-metrics v0.6.1 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
